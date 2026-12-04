@@ -83,6 +83,13 @@
   summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
   .logbox { max-height: 150px; overflow: auto; font: 11px/1.35 ui-monospace, Consolas, monospace; background: var(--bg); padding: 6px 8px; border-radius: 6px; white-space: pre-wrap; margin-top: 6px; }
   .logbox .e { color: var(--err); } .logbox .w { color: var(--warn); }
+  .crop { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; margin: 6px 0; }
+  .crop-ed { position: relative; flex: 1 1 300px; min-width: 220px; }
+  .crop-ed { touch-action: none; user-select: none; cursor: move; }
+  .crop-ed canvas { display: block; width: 100%; border-radius: 8px; background: #000; pointer-events: none; }
+  .crop-pv { flex: none; text-align: center; }
+  .crop-pv canvas { display: block; width: 140px; height: 140px; border-radius: 8px; background: repeating-conic-gradient(#bbb 0 25%, #eee 0 50%) 50% / 18px 18px; }
+  input[type=range] { accent-color: var(--accent); width: 150px; }
   `;
 
   function h(tag, props, ...children) {
@@ -414,10 +421,240 @@
       };
     }
 
+    // ============================================================ zoom e recorte
+    // Mostra o quadro atual da fonte (<video> ou <img>) com um retângulo que define a parte usada
+    // na figurinha. Arraste dentro para mover, arraste os cantos para redimensionar, use a roda do
+    // mouse ou o controle deslizante para dar zoom. Duplo clique volta para a imagem inteira.
+    // O retângulo fica em pixels da fonte (r) e sai em frações (0 a 1) para a conversão.
+    function makeCropper({ getSource, getFit, onChange }) {
+      const MAX_ZOOM = 8;
+      const HANDLE = 12; // raio de clique dos cantos, em px da tela
+      const ed = h("canvas", { title: "Arraste para mover · cantos para redimensionar · roda do mouse para zoom · duplo clique para resetar" });
+      const pv = h("canvas", { width: 280, height: 280 });
+      const zoomRange = h("input", { type: "range", min: 100, max: MAX_ZOOM * 100, step: 5, value: 100 });
+      const zoomLbl = h("span", { class: "muted", style: "min-width:44px" }, "1,0×");
+      const aspectSel = h("select", null,
+        h("option", { value: "1", textContent: "Quadrado 1:1 (como a figurinha)" }),
+        h("option", { value: "livre", textContent: "Livre" }));
+      const resetBtn = h("button", { class: "sec", textContent: "Sem zoom" });
+      const info = h("div", { class: "muted" });
+      // Os eventos ficam no contêiner: o canvas tem cantos arredondados e as quinas não recebem cliques.
+      const edWrap = h("div", { class: "crop-ed" }, ed);
+      const c = { srcKey: null, vw: 0, vh: 0, r: null, drag: null };
+      const ASPECT_KEY = "waas-zoom-proporcao";
+      aspectSel.value = store.get(ASPECT_KEY, "1");
+
+      const el = h("div", null,
+        h("div", { class: "muted" }, "Dê zoom e escolha a parte do vídeo que vai para a figurinha. A figurinha é criada exatamente com esse enquadramento."),
+        h("div", { class: "crop" },
+          edWrap,
+          h("div", { class: "crop-pv" }, pv, h("div", { class: "muted", style: "margin-top:4px" }, "Prévia da figurinha"))),
+        h("div", { class: "row" },
+          h("span", null, "Zoom"),
+          h("button", { class: "sec icon", textContent: "−", title: "Menos zoom", onclick: () => zoomBy(1 / 1.25) }),
+          zoomRange,
+          h("button", { class: "sec icon", textContent: "+", title: "Mais zoom", onclick: () => zoomBy(1.25) }),
+          zoomLbl, resetBtn),
+        h("div", { class: "row" }, h("span", null, "Proporção"), aspectSel, info));
+
+      const ready = (s) => !!s && (s.tagName === "VIDEO" ? s.readyState >= 2 && s.videoWidth > 0 : s.complete && s.naturalWidth > 0);
+      const dims = (s) => (s.tagName === "VIDEO" ? [s.videoWidth, s.videoHeight] : [s.naturalWidth, s.naturalHeight]);
+      // Proporção do retângulo (largura/altura em pixels) ou null se for livre.
+      const lockedAspect = () => (aspectSel.value === "livre" ? null : +aspectSel.value);
+      const full = () => ({ x: 0, y: 0, w: c.vw, h: c.vh });
+      const isFull = () => !c.r || (c.r.x < 0.5 && c.r.y < 0.5 && c.r.w > c.vw - 1 && c.r.h > c.vh - 1);
+
+      // Maior retângulo com a proporção a que cabe na fonte.
+      const maxRect = (a) => (c.vw / c.vh > a ? { w: c.vh * a, h: c.vh } : { w: c.vw, h: c.vw / a });
+      const clampRect = (r) => {
+        const w = Math.max(8, Math.min(c.vw, r.w)), hh = Math.max(8, Math.min(c.vh, r.h));
+        return { w, h: hh, x: Math.max(0, Math.min(c.vw - w, r.x)), y: Math.max(0, Math.min(c.vh - hh, r.y)) };
+      };
+      const zoomOf = () => {
+        if (!c.r) return 1;
+        const m = maxRect(c.r.w / c.r.h);
+        return m.w / c.r.w;
+      };
+      // Retângulo inicial: a imagem inteira (livre) ou o maior quadrado centralizado.
+      const initial = () => {
+        const a = lockedAspect();
+        if (!a) return full();
+        const m = maxRect(a);
+        return { x: (c.vw - m.w) / 2, y: (c.vh - m.h) / 2, w: m.w, h: m.h };
+      };
+
+      const changed = () => { sync(); onChange(); };
+      const setRect = (r) => { c.r = clampRect(r); changed(); };
+
+      // Zoom mantendo um ponto (em pixels da fonte) parado; por padrão o centro do retângulo.
+      function setZoom(z, cx, cy) {
+        if (!c.r) return;
+        z = Math.max(1, Math.min(MAX_ZOOM, z));
+        const m = maxRect(c.r.w / c.r.h);
+        const w = m.w / z, hh = m.h / z;
+        if (cx == null) { cx = c.r.x + c.r.w / 2; cy = c.r.y + c.r.h / 2; }
+        const fx = (cx - c.r.x) / c.r.w, fy = (cy - c.r.y) / c.r.h;
+        setRect({ x: cx - fx * w, y: cy - fy * hh, w, h: hh });
+      }
+      const zoomBy = (k, cx, cy) => setZoom(zoomOf() * k, cx, cy);
+      const reset = () => { if (c.vw) { c.r = initial(); changed(); } };
+
+      zoomRange.addEventListener("input", () => setZoom(+zoomRange.value / 100));
+      resetBtn.addEventListener("click", reset);
+      aspectSel.addEventListener("change", () => {
+        store.set(ASPECT_KEY, aspectSel.value);
+        if (!c.r) return;
+        const a = lockedAspect();
+        if (!a) return changed();
+        // Converte o retângulo atual para a proporção nova mantendo o centro e a área aproximada.
+        const cx = c.r.x + c.r.w / 2, cy = c.r.y + c.r.h / 2;
+        const area = c.r.w * c.r.h;
+        let w = Math.sqrt(area * a), hh = w / a;
+        const m = maxRect(a);
+        if (w > m.w) { w = m.w; hh = m.h; }
+        setRect({ x: cx - w / 2, y: cy - hh / 2, w, h: hh });
+      });
+
+      // Coordenadas: tela (CSS px do canvas) <-> fonte (px do vídeo).
+      const scale = () => c.vw / (ed.clientWidth || 1);
+      const toSrc = (ev) => {
+        const b = ed.getBoundingClientRect(), k = c.vw / b.width;
+        return { x: (ev.clientX - b.left) * k, y: (ev.clientY - b.top) * k };
+      };
+      const cornerAt = (p) => {
+        if (!c.r) return null;
+        const tol = HANDLE * scale();
+        const cs = { nw: [c.r.x, c.r.y], ne: [c.r.x + c.r.w, c.r.y], sw: [c.r.x, c.r.y + c.r.h], se: [c.r.x + c.r.w, c.r.y + c.r.h] };
+        for (const [k, [x, y]] of Object.entries(cs)) if (Math.abs(p.x - x) <= tol && Math.abs(p.y - y) <= tol) return k;
+        return null;
+      };
+      const inside = (p) => c.r && p.x >= c.r.x && p.x <= c.r.x + c.r.w && p.y >= c.r.y && p.y <= c.r.y + c.r.h;
+
+      edWrap.addEventListener("pointerdown", (ev) => {
+        if (!c.r || G.busy) return;
+        const p = toSrc(ev);
+        const corner = cornerAt(p);
+        if (!corner && !inside(p)) return;
+        edWrap.setPointerCapture(ev.pointerId);
+        c.drag = { corner, p0: p, r0: { ...c.r } };
+      });
+      edWrap.addEventListener("pointermove", (ev) => {
+        const p = toSrc(ev);
+        if (!c.drag) {
+          const k = cornerAt(p);
+          edWrap.style.cursor = k ? (k === "nw" || k === "se" ? "nwse-resize" : "nesw-resize") : inside(p) ? "move" : "default";
+          return;
+        }
+        const { corner, p0, r0 } = c.drag;
+        if (!corner) return setRect({ ...r0, x: r0.x + p.x - p0.x, y: r0.y + p.y - p0.y });
+        // Redimensiona pelo canto, com o canto oposto fixo.
+        const ax = corner.includes("w") ? r0.x + r0.w : r0.x;
+        const ay = corner.includes("n") ? r0.y + r0.h : r0.y;
+        const px = Math.max(0, Math.min(c.vw, p.x)), py = Math.max(0, Math.min(c.vh, p.y));
+        let w = Math.max(16, Math.abs(px - ax)), hh = Math.max(16, Math.abs(py - ay));
+        const a = lockedAspect();
+        if (a) {
+          if (w / hh > a) hh = w / a; else w = hh * a;
+          // Não deixa passar da borda do lado para onde cresce.
+          const maxW = corner.includes("w") ? ax : c.vw - ax, maxH = corner.includes("n") ? ay : c.vh - ay;
+          const k = Math.min(1, maxW / w, maxH / hh);
+          w *= k; hh *= k;
+        }
+        c.r = {
+          x: corner.includes("w") ? ax - w : ax, y: corner.includes("n") ? ay - hh : ay, w, h: hh,
+        };
+        c.r = clampRect(c.r);
+        changed();
+      });
+      const endDrag = () => { c.drag = null; };
+      edWrap.addEventListener("pointerup", endDrag);
+      edWrap.addEventListener("pointercancel", endDrag);
+      edWrap.addEventListener("dblclick", reset);
+      edWrap.addEventListener("wheel", (ev) => {
+        if (!c.r || G.busy) return;
+        ev.preventDefault();
+        const p = toSrc(ev);
+        zoomBy(ev.deltaY < 0 ? 1.1 : 1 / 1.1, p.x, p.y);
+      }, { passive: false });
+
+      function sync() {
+        const z = zoomOf();
+        zoomRange.value = Math.round(z * 100);
+        zoomLbl.textContent = z.toFixed(1).replace(".", ",") + "×";
+        info.textContent = !c.r ? "" : isFull() ? "Imagem inteira" : `Área usada: ${Math.round(c.r.w)}×${Math.round(c.r.h)} px de ${c.vw}×${c.vh}`;
+      }
+
+      // Desenho contínuo enquanto o editor está visível (acompanha o vídeo tocando ou mudando de quadro).
+      function draw() {
+        const src = getSource();
+        if (!ready(src)) { c.srcKey = null; return; }
+        const [vw, vh] = dims(src);
+        const k = (src.currentSrc || src.src) + "|" + vw + "x" + vh;
+        if (k !== c.srcKey) { c.srcKey = k; c.vw = vw; c.vh = vh; c.r = initial(); changed(); }
+        const dpr = window.devicePixelRatio || 1;
+        const cw = Math.round((ed.clientWidth || 300) * dpr);
+        const chh = Math.round((cw * vh) / vw);
+        if (ed.width !== cw || ed.height !== chh) { ed.width = cw; ed.height = chh; }
+        const ctx = ed.getContext("2d");
+        const s = cw / vw;
+        ctx.clearRect(0, 0, cw, chh);
+        ctx.drawImage(src, 0, 0, cw, chh);
+        const r = c.r;
+        // Escurece fora do retângulo.
+        ctx.fillStyle = "rgba(0,0,0,.55)";
+        ctx.beginPath();
+        ctx.rect(0, 0, cw, chh);
+        ctx.rect(r.x * s, r.y * s, r.w * s, r.h * s);
+        ctx.fill("evenodd");
+        ctx.strokeStyle = "#00a884";
+        ctx.lineWidth = 2 * dpr;
+        ctx.strokeRect(r.x * s, r.y * s, r.w * s, r.h * s);
+        // Linhas dos terços.
+        ctx.strokeStyle = "rgba(255,255,255,.35)";
+        ctx.lineWidth = 1 * dpr;
+        ctx.beginPath();
+        for (let i = 1; i < 3; i++) {
+          ctx.moveTo((r.x + (r.w * i) / 3) * s, r.y * s); ctx.lineTo((r.x + (r.w * i) / 3) * s, (r.y + r.h) * s);
+          ctx.moveTo(r.x * s, (r.y + (r.h * i) / 3) * s); ctx.lineTo((r.x + r.w) * s, (r.y + (r.h * i) / 3) * s);
+        }
+        ctx.stroke();
+        ctx.fillStyle = "#fff";
+        const hs = 9 * dpr;
+        for (const [x, y] of [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]) {
+          ctx.fillRect(x * s - hs / 2, y * s - hs / 2, hs, hs);
+        }
+        // Prévia: o mesmo desenho usado na conversão.
+        const pctx = pv.getContext("2d");
+        WAAS.drawFrame(pctx, src, { fit: getFit(), crop: api.crop }, pv.width);
+      }
+      // Oculto (painel fechado ou outra aba): só verifica de vez em quando.
+      const loop = () => {
+        if (ed.isConnected && ed.offsetParent) {
+          try { draw(); } catch (e) { log("warn", "ui:zoom-dibujo", e); }
+          requestAnimationFrame(loop);
+        } else setTimeout(loop, 300);
+      };
+
+      const api = {
+        el, reset,
+        // Recorte em frações da imagem, ou null se for a imagem inteira.
+        get crop() {
+          if (!c.r || !c.vw || isFull()) return null;
+          const q = (n) => Math.round(n * 1e4) / 1e4;
+          return { x: q(c.r.x / c.vw), y: q(c.r.y / c.vh), w: q(c.r.w / c.vw), h: q(c.r.h / c.vh) };
+        },
+        get ready() { return !!c.r; },
+      };
+      loop();
+      return api;
+    }
+
     // Formato: enquadramento + (opcional) tabela de resolução × fps.
     // getParams() devolve { visual, audio, fit } ou null se faltarem dados.
-    function makeFormat({ getParams, grid = true, sync = true, still = false, extras = [] }) {
+    function makeFormat({ getParams, getSource = null, grid = true, sync = true, still = false, extras = [] }) {
       const f = { mode: "ajustar", an: null, anKey: null, sel: null };
+      const cropper = getSource ? makeCropper({ getSource, getFit: () => f.mode, onChange: () => api.onUpdate() }) : null;
+      const cropOf = () => (cropper ? cropper.crop : null);
       const segAjustar = h("button", { textContent: "Ajustar (bordas transparentes)", class: "on" });
       const segRecortar = h("button", { textContent: "Recortar (preencher o quadro)" });
       const calcBtn = h("button", { class: "act", textContent: "Calcular opções" });
@@ -451,7 +688,7 @@
         if (!p) return null;
         const v = p.visual;
         const followsAudio = v.kind === "image" || p.fit !== "independiente";
-        return JSON.stringify([v.kind, fileId(v.file), v.start, v.dur, followsAudio ? p.fit : "", followsAudio ? +p.audio.dur.toFixed(3) : "", f.mode]);
+        return JSON.stringify([v.kind, fileId(v.file), v.start, v.dur, followsAudio ? p.fit : "", followsAudio ? +p.audio.dur.toFixed(3) : "", f.mode, cropOf()]);
       };
       // Chave do resultado: tudo o que muda a figurinha ou o áudio dela (o pacote e o autor são aplicados ao enviar).
       const fullKey = () => {
@@ -500,7 +737,7 @@
         api.onUpdate();
         try {
           const an = await run("analizar", (signal) => WAAS.analyze({
-            ...p, mode: f.mode, signal,
+            ...p, mode: f.mode, crop: cropOf(), signal,
             onProgress: (txt, frac) => { calcInfo.textContent = txt; api.setProgress(frac); },
           }));
           f.an = an; f.anKey = k;
@@ -514,7 +751,9 @@
         api.onUpdate();
       });
 
-      const body = [...extras, h("div", { class: "row" }, h("span", null, "Enquadramento"), h("span", { class: "seg" }, segAjustar, segRecortar))];
+      const body = [...extras];
+      if (cropper) body.push(h("details", { open: true, class: "zoom" }, h("summary", null, "🔍 Zoom e recorte"), cropper.el));
+      body.push(h("div", { class: "row" }, h("span", null, "Enquadramento"), h("span", { class: "seg" }, segAjustar, segRecortar)));
       if (grid) body.push(h("div", { class: "row" }, calcBtn, calcInfo), calcBar, staleLbl, gridHost, selLbl, legend);
       if (advanced) body.push(advanced);
 
@@ -542,7 +781,7 @@
         async prepare(signal, onProgress) {
           const p = getParams();
           if (grid) return { an: f.an, side: f.sel.side, fps: f.sel.fps, audio: p.audio, temp: false };
-          const an = await WAAS.analyze({ ...p, mode: f.mode, signal, onProgress });
+          const an = await WAAS.analyze({ ...p, mode: f.mode, crop: cropOf(), signal, onProgress });
           return { an, side: an.auto.side, fps: an.auto.fps, audio: p.audio, temp: true };
         },
       };
@@ -726,6 +965,7 @@
       const s = { file: null };
       const changed = () => form.refresh();
       const fmt = makeFormat({
+        getSource: () => (s.file && trimmer.loaded ? trimmer.media : null),
         getParams: () => (s.file && trimmer.loaded ? {
           visual: { kind: "video", file: s.file, start: trimmer.start, dur: trimmer.len },
           audio: { file: s.file, start: trimmer.start, dur: trimmer.len }, fit: "repetir",
@@ -775,6 +1015,7 @@
       const audio = makeAudioSource(changed);
       const fmt = makeFormat({
         grid: false, sync: false, still: true,
+        getSource: () => (s.file ? thumb : null),
         getParams: () => (s.file && audio.ready ? { visual: { kind: "image", file: s.file }, audio: audio.params, fit: "repetir" } : null),
       });
       picker.onPick(async (f) => {
@@ -859,6 +1100,7 @@
       });
 
       const fmt = makeFormat({
+        getSource: () => (!s.file ? null : s.kind === "gif" ? gifImg : vTrim.media),
         extras: [summary, fitRow, h("div", { class: "row" }, testBtn, h("span", { class: "muted" }, "Prévia: a animação toca uma vez, como no WhatsApp."))],
         getParams: () => {
           if (!s.file || !audio.ready) return null;

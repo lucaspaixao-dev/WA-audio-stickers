@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Figurinhas com som",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "description": "Crie figurinhas com som a partir de um vídeo, uma imagem ou um GIF e envie pelo WhatsApp Web. Extensão não oficial.",
   "icons": {
     "16": "icons/icone-16.png",

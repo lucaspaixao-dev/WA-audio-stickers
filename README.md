@@ -53,13 +53,25 @@ As capturas de tela são do Brave. No Chrome e no Edge é igual, mudando só as 
    Na aba **Vídeo** há quatro passos:
    1. **Vídeo:** escolha um vídeo com som.
    2. **Trecho:** arraste as alças verdes para marcar o início e o fim. O vídeo mostra o quadro exato, e os botões **−/+** movem um quadro por vez.
-   3. **Formato:** clique em **Calcular opções**. Aparece uma tabela de resolução × fps com o tamanho estimado de cada combinação:
+   3. **Formato:** se quiser, use **🔍 Zoom e recorte** para escolher a parte do vídeo que vai para a figurinha (veja abaixo). Depois clique em **Calcular opções**. Aparece uma tabela de resolução × fps com o tamanho estimado de cada combinação:
       - verde: cabe;
       - amarelo: cabe reduzindo a qualidade;
       - ✕: não cabe;
       - ★: a recomendada.
    4. **Criar e enviar:** se quiser, escreva o **pacote** e o **autor** (o WhatsApp os mostra embaixo da figurinha), crie a figurinha, confira a prévia e envie.
 3. Pelo celular, você pode marcá-la como favorita para usar de novo.
+
+### Zoom e recorte
+
+Na seção **Formato** das três abas há um editor que mostra o quadro atual com um retângulo verde. Só o que fica dentro dele vai para a figurinha, e a prévia ao lado mostra o resultado.
+
+- **Zoom:** roda do mouse sobre a imagem (o zoom segue o ponteiro), o controle deslizante ou os botões **−/+** (até 8×).
+- **Mover:** arraste dentro do retângulo.
+- **Redimensionar:** arraste um dos cantos.
+- **Proporção:** **Quadrado 1:1** (padrão, igual à figurinha) ou **Livre**. Com a proporção livre, o **Enquadramento** decide se sobram bordas transparentes (Ajustar) ou se o retângulo é cortado para preencher o quadrado (Recortar).
+- **Sem zoom** ou duplo clique: volta ao enquadramento inicial.
+
+O mesmo recorte vale para todos os quadros do trecho. Se você mudar o zoom depois de calcular as opções, calcule de novo.
 
 ## Limites
 

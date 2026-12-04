@@ -92,15 +92,31 @@
   }
 
   // Dimensões de qualquer fonte desenhável: <video>, VideoFrame (GIF) ou ImageBitmap (imagem).
-  const srcW = (s) => s.videoWidth || s.displayWidth || s.width;
-  const srcH = (s) => s.videoHeight || s.displayHeight || s.height;
+  // (<img> usa naturalWidth: o width dele é o tamanho exibido na página.)
+  const srcW = (s) => s.videoWidth || s.naturalWidth || s.displayWidth || s.width;
+  const srcH = (s) => s.videoHeight || s.naturalHeight || s.displayHeight || s.height;
 
+  // Zoom/recorte: retângulo da fonte em frações (0 a 1) de largura e altura, ou null para a imagem inteira.
+  function normCrop(c) {
+    if (!c) return null;
+    const x = Math.max(0, Math.min(1, +c.x || 0)), y = Math.max(0, Math.min(1, +c.y || 0));
+    const w = Math.max(0.01, Math.min(1 - x, +c.w || 1)), h = Math.max(0.01, Math.min(1 - y, +c.h || 1));
+    if (x < 1e-4 && y < 1e-4 && w > 0.9999 && h > 0.9999) return null;
+    return { x, y, w, h };
+  }
+
+  // mode: "ajustar" | "recortar" ou { fit: "ajustar" | "recortar", crop: {x, y, w, h} }.
   function drawFrame(ctx, v, mode, side) {
+    const fit = typeof mode === "object" && mode ? mode.fit : mode;
+    const crop = typeof mode === "object" && mode ? normCrop(mode.crop) : null;
     const vw = srcW(v), vh = srcH(v);
+    const sx = crop ? crop.x * vw : 0, sy = crop ? crop.y * vh : 0;
+    const sw = crop ? crop.w * vw : vw, sh = crop ? crop.h * vh : vh;
     ctx.clearRect(0, 0, side, side);
-    const s = mode === "recortar" ? Math.max(side / vw, side / vh) : Math.min(side / vw, side / vh);
-    const w = vw * s, h = vh * s;
-    ctx.drawImage(v, (side - w) / 2, (side - h) / 2, w, h);
+    const s = fit === "recortar" ? Math.max(side / sw, side / sh) : Math.min(side / sw, side / sh);
+    const w = sw * s, h = sh * s;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(v, sx, sy, sw, sh, (side - w) / 2, (side - h) / 2, w, h);
   }
 
   async function probeVideo(file) {
@@ -796,7 +812,10 @@
   //   "independiente" cada um mantém a sua duração (o WhatsApp não exige que coincidam).
   // Se a animação for mais longa que o áudio, com "repetir"/"congelar" ela é cortada no tamanho do áudio.
   // Uma imagem fixa sempre dura o mesmo que o áudio.
-  async function analyze({ file, start = 0, duration, mode = "ajustar", visual, audio, fit = "repetir", onProgress, signal }) {
+  // - crop: { x, y, w, h } em frações da imagem (zoom/recorte); null usa a imagem inteira.
+  async function analyze({ file, start = 0, duration, mode = "ajustar", crop = null, visual, audio, fit = "repetir", onProgress, signal }) {
+    crop = normCrop(crop);
+    if (crop) mode = { fit: mode, crop };
     if (!visual) visual = { kind: "video", file, start, dur: duration };
     if (!audio) audio = { file: visual.file, start: visual.start, dur: visual.dur };
     const prog = onProgress || (() => {});
@@ -938,8 +957,8 @@
   }
 
   // Atalho (testes): analisar + escolher (automático ou fixo) + criar.
-  async function convert({ file, start = 0, duration, mode = "ajustar", visual, audio, fit, still = false, syncMs = 0, side = "auto", fps = "auto", onProgress, signal }) {
-    const an = await analyze({ file, start, duration, mode, visual, audio, fit, onProgress, signal });
+  async function convert({ file, start = 0, duration, mode = "ajustar", crop = null, visual, audio, fit, still = false, syncMs = 0, side = "auto", fps = "auto", onProgress, signal }) {
+    const an = await analyze({ file, start, duration, mode, crop, visual, audio, fit, onProgress, signal });
     try {
       let c = an.auto;
       if (side !== "auto" || fps !== "auto") {
@@ -982,5 +1001,6 @@
   WAAS.create = create;
   WAAS.release = release;
   WAAS.limits = { SIDE, MAX_STICKER_BYTES, MAX_AUDIO_BYTES, SIDES, FPS_LIST };
-  WAAS._internals = { buildOggOpus, buildAnimatedWebp, buildStillWebp, fitTimeline, exifWhatsApp, readChunks, plan, sha256b64, score };
+  WAAS.drawFrame = drawFrame;
+  WAAS._internals = { buildOggOpus, buildAnimatedWebp, buildStillWebp, fitTimeline, exifWhatsApp, readChunks, plan, sha256b64, score, normCrop };
 })();
